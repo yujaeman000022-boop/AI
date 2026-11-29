@@ -127,6 +127,7 @@ public partial class Form1 : Form
             _apiKeyBox.Enabled = configuredProvider == AIProviderFactory.OpenAICompatible;
             _apiKeyLabel.Enabled = _apiKeyBox.Enabled;
             _status.Text = "AI Provider와 서버를 선택한 뒤 연결을 확인하세요.";
+            await CheckConnectionAsync();
         }
         catch (Exception ex) { _status.Text = $"설정 오류: {ex.Message}"; }
     }
@@ -145,7 +146,21 @@ public partial class Form1 : Form
             var models = await provider.GetModelsAsync(CancellationToken.None);
             _modelBox.Items.Clear();
             _modelBox.Items.AddRange(models.Cast<object>().ToArray());
-            _modelBox.Text = _settings.AI.Model;
+            var selectedModelIndex = Array.FindIndex(models.ToArray(), model =>
+                string.Equals(model, _settings.AI.Model, StringComparison.OrdinalIgnoreCase));
+            if (selectedModelIndex >= 0)
+            {
+                _modelBox.SelectedIndex = selectedModelIndex;
+            }
+            else if (string.IsNullOrWhiteSpace(_settings.AI.Model) && models.Count > 0)
+            {
+                _modelBox.SelectedIndex = 0;
+                _settings.AI.Model = models[0];
+            }
+            else
+            {
+                _modelBox.Text = _settings.AI.Model;
+            }
             await _settingsService.SaveAsync(_settings);
             _status.Text = models.Contains(_settings.AI.Model) ? $"연결됨 · {models.Count}개 모델" : $"연결됨 · {models.Count}개 모델. 목록에서 선택하세요.";
         }
@@ -228,7 +243,7 @@ public partial class Form1 : Form
     private void LogExecution(string message) =>
         _executionLog.AppendText($"{DateTime.Now:HH:mm:ss} {message}{Environment.NewLine}");
 
-    private void ProviderSelectionChanged(object? sender, EventArgs e)
+    private async void ProviderSelectionChanged(object? sender, EventArgs e)
     {
         var selected = GetSelectedProvider();
         if (_loadingSettings || selected == _selectedProvider) return;
@@ -239,9 +254,11 @@ public partial class Form1 : Form
         _selectedProvider = selected;
         _modelBox.Items.Clear();
         _modelBox.Text = "";
+        _settings.AI.Model = "";
         _apiKeyBox.Enabled = selected == AIProviderFactory.OpenAICompatible;
         _apiKeyLabel.Enabled = _apiKeyBox.Enabled;
         _status.Text = "서버 주소를 확인하고 모델 목록을 새로고침하세요.";
+        await CheckConnectionAsync();
     }
 
     private string GetAgentConfigFingerprint()
