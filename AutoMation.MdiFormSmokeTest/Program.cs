@@ -3,7 +3,9 @@ using ModelContextProtocol.Protocol;
 using System.Diagnostics;
 using System.Text.Json;
 
-var repoRoot = args.Length > 0 ? Path.GetFullPath(args[0]) : Directory.GetCurrentDirectory();
+var keepOpen = args.Any(argument => argument.Equals("--keep-open", StringComparison.OrdinalIgnoreCase));
+var rootArgument = args.FirstOrDefault(argument => !argument.StartsWith("--", StringComparison.Ordinal));
+var repoRoot = rootArgument is not null ? Path.GetFullPath(rootArgument) : Directory.GetCurrentDirectory();
 var configurationPath = Path.Combine(Path.GetTempPath(), $"MdiFormSelectors-{Guid.NewGuid():N}.json");
 var mockExecutable = Path.Combine(repoRoot, "AutoMation.MdiFormMock", "bin", "Release", "net8.0-windows", "AutoMation.MdiFormMock.exe");
 var serverDll = Path.Combine(repoRoot, "AutoMation.McpServer", "bin", "Release", "net8.0-windows", "AutoMation.McpServer.dll");
@@ -37,9 +39,21 @@ try
     await File.WriteAllTextAsync(configurationPath, JsonSerializer.Serialize(settings));
     Environment.SetEnvironmentVariable("AUTOMATION_MDIFORM_CONFIG", configurationPath);
 
-    mock = Process.Start(new ProcessStartInfo(mockExecutable) { UseShellExecute = true })
-        ?? throw new InvalidOperationException("Mock MDIForm 프로그램을 시작하지 못했습니다.");
-    await Task.Delay(1200);
+    var existingMocks = Process.GetProcessesByName("AutoMation.MdiFormMock")
+        .Where(process => !process.HasExited)
+        .ToArray();
+    if (existingMocks.Length > 1)
+        throw new InvalidOperationException("실행 중인 Mock MDIForm이 여러 개입니다. 하나만 남긴 뒤 다시 실행하세요.");
+    mock = existingMocks.SingleOrDefault();
+    if (mock is null)
+        mock = Process.Start(new ProcessStartInfo(mockExecutable) { UseShellExecute = true })
+            ?? throw new InvalidOperationException("Mock MDIForm 프로그램을 시작하지 못했습니다.");
+
+    var windowReady = Stopwatch.StartNew();
+    while (!mock.HasExited && mock.MainWindowHandle == IntPtr.Zero && windowReady.Elapsed < TimeSpan.FromSeconds(15))
+        await Task.Delay(100);
+    if (mock.HasExited || mock.MainWindowHandle == IntPtr.Zero)
+        throw new InvalidOperationException("Mock MDIForm 창이 준비되지 않았습니다.");
 
     var transport = new StdioClientTransport(new StdioClientTransportOptions
     {
@@ -70,7 +84,7 @@ try
     Require(GetInt32(transaction, "rowCount") == 1, "MDI 거래 검색 결과 1건");
     Require(GetBool(transaction, "isVerified"), "거래 조건 검증 성공");
     Require(GetBool(transaction, "isMock"), "거래 검색 결과가 Mock임을 표시");
-    Console.WriteLine("PASS 거래 검색: 목동7점 / 거래 120 / POS 1004");
+    Console.WriteLine("PASS 거래 검색: 목동7점 / 거래 120 / POS 1004 · 결과 1건");
 
     var leadingZeroTransaction = await CallAsync(client, "mdiform_search_transaction", new Dictionary<string, object?>
     {
@@ -86,10 +100,15 @@ try
 finally
 {
     if (client is not null) await client.DisposeAsync();
-    if (mock is { HasExited: false })
+    if (mock is { HasExited: false } && !keepOpen)
     {
         mock.CloseMainWindow();
         if (!mock.WaitForExit(3000)) mock.Kill(true);
+        mock.Dispose();
+    }
+    else if (mock is { HasExited: false } && keepOpen)
+    {
+        Console.WriteLine("Mock MDIForm을 조회 결과 화면으로 열어 두었습니다.");
         mock.Dispose();
     }
     Environment.SetEnvironmentVariable("AUTOMATION_MDIFORM_CONFIG", null);

@@ -196,6 +196,13 @@ public sealed class AgentService : IAsyncDisposable
                 onToolLog?.Invoke($"Tool 실행 시간: {toolTimer.ElapsedMilliseconds} ms · {name}");
                 onToolLog?.Invoke($"결과: {result}");
                 messages.Add(CreateToolResultMessage(name, call, result));
+                if (IsBusinessTool(name) && GetSuccess(result) == false)
+                {
+                    using var errorDocument = JsonDocument.Parse(result);
+                    var errorMessage = GetString(errorDocument.RootElement, "errorMessage") ?? "업무 조회 도구가 실패했습니다.";
+                    onToolLog?.Invoke($"업무 조회 실패를 AI의 추측으로 바꾸지 않고 그대로 반환: {errorMessage}");
+                    return $"조회하지 못했습니다: {errorMessage}";
+                }
                 if (fastMode && requested.Count == 1 && FastCompletionToolNames.Contains(name) && GetSuccess(result) == true)
                 {
                     var fastAnswer = FormatFastResult(name, args, result);
