@@ -11,15 +11,15 @@ public sealed class AgentService : IAsyncDisposable
     private static readonly JsonSerializerOptions DisplayJsonOptions = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly HashSet<string> FastToolNames = new(StringComparer.Ordinal)
     {
-        "start_program", "get_system_info", "open_windows_settings"
+        "start_program", "close_program", "get_system_info", "open_windows_settings"
     };
     private static readonly HashSet<string> FastCompletionToolNames = new(StringComparer.Ordinal)
     {
-        "start_program", "get_system_info", "open_windows_settings", "get_running_processes", "get_installed_programs", "execute_powershell"
+        "start_program", "close_program", "get_system_info", "open_windows_settings", "get_running_processes", "get_installed_programs", "execute_powershell"
     };
     private static readonly Dictionary<string, string[]> ToolGroups = new(StringComparer.Ordinal)
     {
-        ["programs"] = ["get_installed_programs", "find_program", "start_program", "get_running_processes"],
+        ["programs"] = ["get_installed_programs", "find_program", "start_program", "close_program", "get_running_processes"],
         ["system"] = ["get_system_info", "execute_powershell", "validate_powershell", "open_windows_settings"],
         ["windows"] = ["get_window_list", "activate_window", "wait_for_window"],
         ["ui"] = ["get_window_list", "get_ui_tree", "activate_window", "click_element", "set_element_text", "get_element_text", "wait_for_element", "wait_for_window", "read_grid_data", "capture_window", "press_key", "type_text"],
@@ -55,6 +55,7 @@ public sealed class AgentService : IAsyncDisposable
             var timer = System.Diagnostics.Stopwatch.StartNew();
             mcp = await McpToolClient.ConnectAsync(cancellationToken);
             onLog?.Invoke($"MCP 서버 시작 및 연결: {timer.ElapsedMilliseconds} ms");
+            onLog?.Invoke($"사용 MCP Server: {mcp.ServerDllPath}");
             timer.Restart();
             var tools = await mcp.ListToolsAsync(cancellationToken);
             onLog?.Invoke($"MCP Tool 목록 조회: {timer.ElapsedMilliseconds} ms · {tools.Count}개");
@@ -117,10 +118,14 @@ public sealed class AgentService : IAsyncDisposable
             AIChatResponse response;
             var aiTimer = System.Diagnostics.Stopwatch.StartNew();
             modelTurns++;
-            try { response = await _provider.ChatAsync(new AIChatRequest(_settings.Model, messages, toolSchemas, contextLength, numPredict, temperature, fastMode ? "fast" : "complex"), onStreamingText, agentTimeout.Token); }
+            try { response = await _provider.ChatAsync(new AIChatRequest(_settings.Model, messages, toolSchemas, contextLength, numPredict, temperature, fastMode ? "fast" : "complex"), fastMode ? null : onStreamingText, agentTimeout.Token); }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return "작업 실행 시간 제한(120초)에 도달했습니다."; }
             LogAiMetrics(response.Metrics, aiTimer.ElapsedMilliseconds, messages.Count, toolSchemas.Count, onToolLog);
             var message = response.Message;
+            if (message["tool_calls"] is not JsonArray && message["content"]?.GetValue<string>()?.TrimStart().StartsWith('{') == true)
+                onToolLog?.Invoke($"모델이 일반 content로 구조화 요청을 반환했습니다. 허용 Tool: {string.Join(", ", availableToolNames)} · 응답: {message["content"]}");
+            if (TryPromoteStructuredToolCall(message, availableToolNames, out var promotedToolName))
+                onToolLog?.Invoke($"모델 구조화 응답을 등록 MCP Tool 호출로 변환: {promotedToolName}");
             EnsureToolCallIds(message);
             messages.Add(message.DeepClone());
             var requested = message["tool_calls"]?.AsArray();
@@ -130,6 +135,7 @@ public sealed class AgentService : IAsyncDisposable
                 var answer = BuildMissingWorkflowQuestion(prompt, session) ?? generated;
                 messages.RemoveAt(messages.Count - 1);
                 messages.Add(new JsonObject { ["role"] = "assistant", ["content"] = answer });
+                onStreamingText?.Invoke(answer);
                 return answer;
             }
 
@@ -181,6 +187,24 @@ public sealed class AgentService : IAsyncDisposable
                     fastMode = false;
                     onToolLog?.Invoke($"요청된 MCP Tool을 확장 목록에 추가: {name}");
                 }
+                if (name == "mdiform_search_transaction")
+                {
+                    var originalArguments = args.DeepClone().AsObject();
+                    args = MdiFormParameterResolver.Resolve(prompt, args, session.LastMdiFormParameters, out var missingFields, out var reusedFields);
+                    if (!args.ToJsonString().Equals(originalArguments.ToJsonString(), StringComparison.Ordinal))
+                        onToolLog?.Invoke($"자연어 파라미터 검증 · AI 추출={originalArguments.ToJsonString(DisplayJsonOptions)} · 실제 MCP 인자={args.ToJsonString(DisplayJsonOptions)}");
+                    if (reusedFields.Length > 0)
+                        onToolLog?.Invoke("세션의 직전 거래 조회 조건 재사용: " + string.Join(", ", reusedFields));
+                    if (missingFields.Length > 0)
+                    {
+                        var question = "거래 조회에 필요한 " + string.Join(", ", missingFields) + " 값을 알려주세요.";
+                        messages.RemoveAt(messages.Count - 1);
+                        messages.Add(new JsonObject { ["role"] = "assistant", ["content"] = question });
+                        onToolLog?.Invoke("필수 조회 파라미터가 부족해 MCP를 호출하지 않았습니다: " + string.Join(", ", missingFields));
+                        onStreamingText?.Invoke(question);
+                        return question;
+                    }
+                }
                 var key = name + ":" + args.ToJsonString();
                 attempts.TryGetValue(key, out var repeatCount);
                 attempts[key] = ++repeatCount;
@@ -213,6 +237,13 @@ public sealed class AgentService : IAsyncDisposable
                 }
                 if (fastMode && requested.Count == 1 && IsBusinessTool(name) && GetSuccess(result) == true)
                 {
+                    if (name == "mdiform_search_transaction")
+                        session.LastMdiFormParameters = new JsonObject
+                        {
+                            ["storeName"] = args["storeName"]?.DeepClone(),
+                            ["transactionNo"] = args["transactionNo"]?.DeepClone(),
+                            ["posNo"] = args["posNo"]?.DeepClone()
+                        };
                     var fastAnswer = FormatFastResult(name, args, result);
                     messages.Add(new JsonObject { ["role"] = "assistant", ["content"] = fastAnswer });
                     onStreamingText?.Invoke(fastAnswer);
@@ -328,6 +359,68 @@ public sealed class AgentService : IAsyncDisposable
             if (string.IsNullOrWhiteSpace(call["id"]?.GetValue<string>())) call["id"] = "call_" + Guid.NewGuid().ToString("N");
     }
 
+    private static bool TryPromoteStructuredToolCall(JsonObject message, HashSet<string> availableToolNames, out string toolName)
+    {
+        toolName = "";
+        if (message["tool_calls"] is JsonArray { Count: > 0 } || message["content"]?.GetValue<string>() is not { } content)
+            return false;
+
+        try
+        {
+            if (JsonNode.Parse(content.Trim()) is not JsonObject envelope)
+                return false;
+            var name = envelope["name"]?.GetValue<string>();
+            var arguments = envelope["arguments"] as JsonObject ?? envelope["parameters"] as JsonObject;
+            if (string.IsNullOrWhiteSpace(name) || arguments is null || !availableToolNames.Contains(name))
+                return false;
+
+            message["content"] = "";
+            message["tool_calls"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "call_" + Guid.NewGuid().ToString("N"),
+                ["type"] = "function",
+                ["function"] = new JsonObject
+                {
+                    ["name"] = name,
+                    ["arguments"] = arguments.DeepClone()
+                }
+            });
+            toolName = name;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return TryPromoteRecoverableMdiSearch(message, content, availableToolNames, out toolName);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryPromoteRecoverableMdiSearch(JsonObject message, string content, HashSet<string> availableToolNames, out string toolName)
+    {
+        toolName = "";
+        const string recoverableTool = "mdiform_search_transaction";
+        if (!availableToolNames.Contains(recoverableTool) ||
+            !System.Text.RegularExpressions.Regex.IsMatch(content.TrimStart(), @"^\{\s*""name""\s*:\s*""mdiform_search_transaction""\s*,\s*""parameters""\s*:", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            return false;
+
+        message["content"] = "";
+        message["tool_calls"] = new JsonArray(new JsonObject
+        {
+            ["id"] = "call_" + Guid.NewGuid().ToString("N"),
+            ["type"] = "function",
+            ["function"] = new JsonObject
+            {
+                ["name"] = recoverableTool,
+                ["arguments"] = new JsonObject()
+            }
+        });
+        toolName = recoverableTool;
+        return true;
+    }
+
     private static void CompactConversationHistory(JsonArray messages, Action<string>? log)
     {
         if (messages.Count <= 1) return;
@@ -355,6 +448,7 @@ public sealed class AgentService : IAsyncDisposable
         {
             "start_program" => $"{arguments["programName"]?.GetValue<string>() ?? "프로그램"} 실행을 확인했습니다" +
                                 (GetInt32(root, "processId") is int pid ? $" (PID {pid})" : "") + ".",
+            "close_program" => GetString(root, "message") ?? "프로그램 종료를 요청했습니다.",
             "open_windows_settings" => $"Windows {GetString(root, "page") ?? arguments["page"]?.GetValue<string>() ?? "설정"} 화면 실행을 확인했습니다.",
             "get_system_info" => FormatSystemInfo(root),
             "get_installed_programs" => FormatNameList(root, "programs", "설치된 프로그램"),

@@ -25,6 +25,7 @@ public sealed class MdiFormSettings
     public bool Enabled { get; set; }
     public bool IsMock { get; set; }
     public string ProgramName { get; set; } = "";
+    public string ProgramPath { get; set; } = "";
     public string ProcessName { get; set; } = "";
     public string WindowTitleContains { get; set; } = "";
     public string WindowClassName { get; set; } = "";

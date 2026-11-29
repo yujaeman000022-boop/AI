@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 /// <summary>회사 MDIForm을 실제로 확인한 Selector를 사용해 기존 UI를 조작합니다.</summary>
 public sealed class MdiFormService(MdiFormSettings settings) : IMdiFormService
 {
+    private static readonly SemaphoreSlim ProgramStartLock = new(1, 1);
     private static readonly HashSet<string> AllowedTables = new(StringComparer.OrdinalIgnoreCase)
         { "TB_TR_HEADER", "TB_TR_ITEM", "TB_TR_TDR" };
     private static readonly Regex DataGridCellName = new(@"^(?<column>.+?)\s+(?:행|row)\s+(?<row>\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -88,14 +89,60 @@ public sealed class MdiFormService(MdiFormSettings settings) : IMdiFormService
         var matches = FindMatchingWindows();
         if (matches.Length == 1) return matches[0];
         if (matches.Length > 1) throw new InvalidOperationException("대상 MDI 창이 여러 개 일치합니다. ProcessName/WindowTitle/ClassName 설정을 좁히세요.");
-        if (string.IsNullOrWhiteSpace(settings.ProgramName)) return null;
-        var started = await ProgramCatalog.StartAsync(settings.ProgramName, cancellationToken);
-        if (!started.Success) throw new InvalidOperationException(started.ErrorMessage ?? "설정된 MDI 프로그램을 실행하지 못했습니다.");
+
+        await ProgramStartLock.WaitAsync(cancellationToken);
+        try
+        {
+            matches = FindMatchingWindows();
+            if (matches.Length == 1) return matches[0];
+            if (matches.Length > 1) throw new InvalidOperationException("대상 MDI 창이 여러 개 일치합니다. ProcessName/WindowTitle/ClassName 설정을 좁히세요.");
+
+            var alreadyRunning = Process.GetProcessesByName(settings.ProcessName);
+            try
+            {
+                if (alreadyRunning.Length > 0)
+                {
+                    var existingWindow = await WaitForMatchingWindowAsync(TimeSpan.FromSeconds(5), cancellationToken);
+                    if (existingWindow is not null) return existingWindow;
+                    throw new InvalidOperationException("MDI 프로세스는 실행 중이지만 설정한 제목/클래스의 창을 찾지 못했습니다. 중복 실행은 하지 않았습니다.");
+                }
+            }
+            finally
+            {
+                foreach (var process in alreadyRunning) process.Dispose();
+            }
+
+            if (!string.IsNullOrWhiteSpace(settings.ProgramPath))
+            {
+                var executablePath = Path.GetFullPath(settings.ProgramPath);
+                if (!Path.IsPathFullyQualified(settings.ProgramPath) || executablePath.StartsWith("\\\\", StringComparison.Ordinal) ||
+                    !executablePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(executablePath))
+                    throw new InvalidOperationException("설정된 ProgramPath는 존재하는 로컬 EXE 파일의 절대 경로여야 합니다.");
+                using var process = Process.Start(new ProcessStartInfo { FileName = executablePath, UseShellExecute = true });
+                if (process is null) throw new InvalidOperationException("설정된 MDI 프로그램을 시작하지 못했습니다.");
+            }
+            else if (!string.IsNullOrWhiteSpace(settings.ProgramName))
+            {
+                var started = await ProgramCatalog.StartAsync(settings.ProgramName, cancellationToken);
+                if (!started.Success) throw new InvalidOperationException(started.ErrorMessage ?? "설정된 MDI 프로그램을 실행하지 못했습니다.");
+            }
+            else return null;
+        }
+        finally
+        {
+            ProgramStartLock.Release();
+        }
+
+        return await WaitForMatchingWindowAsync(TimeSpan.FromSeconds(15), cancellationToken);
+    }
+
+    private async Task<NativeWindows.WindowInfo?> WaitForMatchingWindowAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
         var timer = Stopwatch.StartNew();
-        while (timer.Elapsed < TimeSpan.FromSeconds(15))
+        while (timer.Elapsed < timeout)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            matches = FindMatchingWindows();
+            var matches = FindMatchingWindows();
             if (matches.Length == 1) return matches[0];
             if (matches.Length > 1) throw new InvalidOperationException("프로그램 실행 후 대상 MDI 창이 여러 개 발견됐습니다.");
             await Task.Delay(200, cancellationToken);

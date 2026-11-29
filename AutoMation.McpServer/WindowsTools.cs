@@ -49,6 +49,12 @@ public static class WindowsTools
     public static Task<ProgramCatalog.StartResult> StartProgram(string programName, CancellationToken cancellationToken) =>
         ProgramCatalog.StartAsync(programName, cancellationToken);
 
+    [McpServerTool(Name = "close_program")]
+    [Description("Close a user-requested application gracefully. Resolve an installed program or exact running process, close its top-level windows, and verify the process exits. Refuse ambiguous targets. Never force-kill a process. Use start_program for launch requests.")]
+    public static Task<ProgramCatalog.CloseResult> CloseProgram(
+        [Description("Installed application name or exact executable name, such as Chrome, KakaoTalk, or notepad.")] string programName,
+        CancellationToken cancellationToken) => ProgramCatalog.CloseAsync(programName, cancellationToken);
+
     [McpServerTool(Name = "get_running_processes")]
     [Description("실행 중인 Windows 프로세스의 이름, PID, 경로 및 창 제목을 조회합니다. 지정한 이름은 선택적 필터입니다.")]
     public static object GetRunningProcesses(string? nameFilter = null, int maxResults = 30)
@@ -335,6 +341,7 @@ internal static class NativeWindows
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int maxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder className, int maxCount);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -363,6 +370,8 @@ internal static class NativeWindows
     }
 
     public static bool ShowAndActivate(IntPtr hwnd) { _ = ShowWindow(hwnd, 9); return SetForegroundWindow(hwnd); }
+
+    public static bool RequestClose(IntPtr hwnd) => PostMessage(hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
 
     public static object GetMemoryStatus()
     {

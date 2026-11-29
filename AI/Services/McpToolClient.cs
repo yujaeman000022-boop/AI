@@ -11,7 +11,13 @@ namespace AI.Services;
 public sealed class McpToolClient : IAsyncDisposable
 {
     private readonly McpClient _client;
-    private McpToolClient(McpClient client) => _client = client;
+    private McpToolClient(McpClient client, string serverDllPath)
+    {
+        _client = client;
+        ServerDllPath = serverDllPath;
+    }
+
+    public string ServerDllPath { get; }
 
     public static async Task<McpToolClient> ConnectAsync(CancellationToken cancellationToken)
     {
@@ -22,19 +28,33 @@ public sealed class McpToolClient : IAsyncDisposable
             Command = "dotnet",
             Arguments = [serverDll]
         });
-        return new McpToolClient(await McpClient.CreateAsync(transport, cancellationToken: cancellationToken));
+        return new McpToolClient(await McpClient.CreateAsync(transport, cancellationToken: cancellationToken), serverDll);
     }
 
     private static string FindServerDll()
     {
+        var packagedServer = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "McpServer", "AutoMation.McpServer.dll"));
+        if (File.Exists(packagedServer)) return packagedServer;
+
+        var configuration = AppContext.BaseDirectory.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            .LastOrDefault(segment => segment is "Debug" or "Release");
+        if (configuration is not null)
+        {
+            var buildOutput = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "AutoMation.McpServer", "bin", configuration, "net8.0-windows", "AutoMation.McpServer.dll"));
+            if (File.Exists(buildOutput)) return buildOutput;
+        }
+
         var candidates = new[]
         {
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "AutoMation.McpServer", "bin", "Debug", "net8.0-windows", "AutoMation.McpServer.dll")),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "AutoMation.McpServer", "bin", "Release", "net8.0-windows", "AutoMation.McpServer.dll")),
             Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, "AutoMation.McpServer", "bin", "Debug", "net8.0-windows", "AutoMation.McpServer.dll")),
+            Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, "AutoMation.McpServer", "bin", "Release", "net8.0-windows", "AutoMation.McpServer.dll")),
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "McpServer", "AutoMation.McpServer.dll")),
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "AutoMation.McpServer.dll"))
         };
-        return candidates.FirstOrDefault(File.Exists)
+        return candidates.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault()
             ?? throw new FileNotFoundException("MCP 서버 DLL을 찾을 수 없습니다. 솔루션을 빌드한 뒤 다시 실행하세요.", candidates[0]);
     }
 

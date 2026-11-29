@@ -36,7 +36,7 @@ public sealed class TransactionSearchForm : Form
         _status.AccessibleName = "TransactionSearchStatus";
         _status.Dock = DockStyle.Fill;
         var statusPanel = new Panel { Dock = DockStyle.Fill };
-        var notice = new Label { Text = "테스트 조건: 목동7점/120/1004, 강남3점/350/1002, 안양2점/088/1001", AutoSize = true, Name = "MockTransactionNotice", AccessibleName = "MockTransactionNotice" };
+        var notice = new Label { Text = "테스트 조건: 목동2점/9/1002, 목동7점/120/1004, 강남3점/350/1002, 안양2점/088/1001", AutoSize = true, Name = "MockTransactionNotice", AccessibleName = "MockTransactionNotice" };
         statusPanel.Controls.Add(notice);
         _status.Top = notice.Bottom + 2;
         statusPanel.Controls.Add(_status);

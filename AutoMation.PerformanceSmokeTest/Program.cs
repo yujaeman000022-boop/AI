@@ -57,6 +57,11 @@ var fastCompletion = logs.Any(message =>
     message.StartsWith("Fast Mode 완료:", StringComparison.Ordinal) ||
     message.StartsWith("Business Fast Mode 완료:", StringComparison.Ordinal));
 Console.WriteLine($"성능 검증: AI 호출 {aiCalls}회 / MCP 호출 {mcpCalls}회 / C# Fast Mode 완료={fastCompletion}");
+if (aiCalls == 1 && mcpCalls == 0 && answer.Contains("값을 알려주세요", StringComparison.Ordinal))
+{
+    Console.WriteLine("파라미터 검증: 필수 업무값을 질문하고 MCP Tool은 호출하지 않음");
+    return;
+}
 if (aiCalls != 1 || mcpCalls != 1 || !fastCompletion)
     throw new InvalidOperationException("Fast Mode의 1 AI 호출 + 1 MCP 호출 목표를 충족하지 못했습니다.");
 

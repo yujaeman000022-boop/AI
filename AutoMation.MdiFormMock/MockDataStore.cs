@@ -32,6 +32,7 @@ public static partial class MockDataStore
     {
         var header = CreateTable("TB_TR_HEADER", ("StoreName", typeof(string)), ("StoreCode", typeof(string)), ("BusinessDate", typeof(string)),
             ("TransactionNo", typeof(string)), ("PosNo", typeof(string)), ("TotalAmount", typeof(decimal)), ("Status", typeof(string)));
+        header.Rows.Add("목동2점", "00002", "2026-11-29", "9", "1002", 12800m, "정상");
         header.Rows.Add("목동7점", "00107", "2026-11-29", "120", "1004", 32500m, "정상");
         header.Rows.Add("강남3점", "00003", "2026-11-29", "350", "1002", 18400m, "정상");
         header.Rows.Add("안양2점", "00022", "2026-11-29", "088", "1001", 9900m, "정상");

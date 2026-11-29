@@ -8,6 +8,9 @@ public static class ProgramCatalog
     public sealed record ProgramEntry(string Name, string ExecutablePath, string Source, string? Publisher = null);
     public sealed record StartResult(bool Success, int? ProcessId, string StandardOutput, string StandardError, string? ErrorMessage,
         IReadOnlyList<ProgramEntry>? Candidates = null, IReadOnlyList<int>? ObservedProcessIds = null);
+    public sealed record CloseResult(bool Success, string ProgramName, int ClosedWindowCount,
+        IReadOnlyList<int> ProcessIdsBefore, IReadOnlyList<int> RemainingProcessIds,
+        IReadOnlyList<string> RemainingWindowTitles, string Message, string? ErrorMessage);
 
     public static IReadOnlyList<ProgramEntry> GetInstalledPrograms(int maxResults = 250, string? nameFilter = null) =>
         GetAll().Where(program => !program.Source.Equals("PATH/System32", StringComparison.OrdinalIgnoreCase))
@@ -217,6 +220,144 @@ public static class ProgramCatalog
             return new(false, processId, "", "", "프로그램 실행 요청은 전달했지만 실행 중인 프로세스를 확인하지 못했습니다.");
         }
         catch (Exception ex) { return new(false, null, "", "", ex.Message); }
+    }
+
+    public static async Task<CloseResult> CloseAsync(string name, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 100)
+            return new(false, name ?? "", 0, [], [], [], "", "프로그램 이름이 비어 있거나 너무 깁니다.");
+
+        var query = Path.GetFileName(name.Trim());
+        if (query.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            query = Path.GetFileNameWithoutExtension(query);
+        var installed = Find(query, 50);
+        var exactEntries = installed.Where(item => item.Name.Equals(query, StringComparison.CurrentCultureIgnoreCase) ||
+            Path.GetFileNameWithoutExtension(item.ExecutablePath).Equals(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var processNames = exactEntries.Select(item => Path.GetFileNameWithoutExtension(item.ExecutablePath))
+            .Append(query)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(candidate => GetProcessIds(candidate).Count > 0)
+            .ToArray();
+
+        if (processNames.Length > 1)
+            return new(false, query, 0, [], [], [], "", "실행 중인 대상 후보가 여러 개입니다. 프로그램을 구체적으로 지정해 주세요.");
+        if (processNames.Length == 0)
+        {
+            var suggestions = installed.Take(5).Select(item => $"{item.Name} ({item.ExecutablePath})").ToArray();
+            return new(false, query, 0, [], [], [], "", suggestions.Length == 0
+                ? "일치하는 설치 프로그램이나 실행 중인 프로세스를 찾지 못했습니다."
+                : "정확히 일치하는 실행 대상을 찾지 못했습니다. 후보: " + string.Join("; ", suggestions));
+        }
+
+        var processName = processNames[0];
+        var protectedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "System", "Idle", "csrss", "wininit", "services", "lsass", "winlogon", "smss", "svchost", "dwm"
+        };
+        if (protectedNames.Contains(processName))
+            return new(false, query, 0, [], [], [], "", "Windows 핵심 프로세스는 종료할 수 없습니다.");
+
+        var before = GetProcessIds(processName);
+        if (before.Count == 0)
+            return new(false, query, 0, [], [], [], "", "프로그램이 이미 실행 중이 아닙니다.");
+        if (GetVisibleWindowProcessIds(processName, before).Count == 0)
+            return new(false, query, 0, before, before, [], "", "프로그램 창은 이미 닫혀 있지만 백그라운드 프로세스가 남아 있습니다. 강제 종료는 수행하지 않았습니다.");
+
+        var targetIds = before.ToHashSet();
+        var windows = NativeWindows.GetWindows().Where(window => targetIds.Contains(window.ProcessId)).ToArray();
+        var closeRequested = 0;
+        foreach (var process in Process.GetProcessesByName(processName))
+        {
+            try
+            {
+                process.Refresh();
+                if (process.MainWindowHandle != IntPtr.Zero && process.CloseMainWindow()) closeRequested++;
+            }
+            catch (InvalidOperationException) { }
+            finally { process.Dispose(); }
+        }
+        foreach (var window in windows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ProcessHasMainWindow(window.ProcessId) && NativeWindows.RequestClose(new IntPtr(window.Handle))) closeRequested++;
+        }
+
+        var timer = Stopwatch.StartNew();
+        Stopwatch? noWindowTimer = null;
+        IReadOnlyList<int> remaining;
+        do
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            remaining = GetProcessIds(processName);
+            var remainingWindows = GetVisibleWindowProcessIds(processName, remaining);
+            if (remainingWindows.Count == 0)
+            {
+                noWindowTimer ??= Stopwatch.StartNew();
+                if (noWindowTimer.Elapsed >= TimeSpan.FromSeconds(1))
+                {
+                    var message = remaining.Count == 0
+                        ? $"{query} 프로그램 창이 닫히고 프로세스 종료를 확인했습니다."
+                        : $"{query} 프로그램 창 종료를 확인했습니다. 백그라운드 프로세스 {remaining.Count}개가 남아 있습니다.";
+                    return new(true, query, closeRequested, before, remaining, [], message, null);
+                }
+            }
+            else noWindowTimer = null;
+            await Task.Delay(100, cancellationToken);
+        } while (timer.Elapsed < TimeSpan.FromSeconds(5));
+
+        var stillOpen = GetVisibleWindowTitles(processName, remaining);
+        return new(false, query, closeRequested, before, remaining, stillOpen, "", "정상 종료 요청 후에도 프로그램 창이 남아 있어 종료를 확인하지 못했습니다.");
+    }
+
+    private static bool ProcessHasMainWindow(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            process.Refresh();
+            return process.MainWindowHandle != IntPtr.Zero;
+        }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private static IReadOnlyList<int> GetVisibleWindowProcessIds(string processName, IReadOnlyList<int> processIds)
+    {
+        var ids = NativeWindows.GetWindows().Where(window => processIds.Contains(window.ProcessId))
+            .Select(window => window.ProcessId).ToHashSet();
+        foreach (var process in Process.GetProcessesByName(processName))
+        {
+            try
+            {
+                process.Refresh();
+                if (process.MainWindowHandle != IntPtr.Zero) ids.Add(process.Id);
+            }
+            catch (InvalidOperationException) { }
+            finally { process.Dispose(); }
+        }
+        return ids.ToArray();
+    }
+
+    private static IReadOnlyList<string> GetVisibleWindowTitles(string processName, IReadOnlyList<int> processIds) =>
+        NativeWindows.GetWindows().Where(window => processIds.Contains(window.ProcessId)).Select(window => window.Title)
+            .Concat(Process.GetProcessesByName(processName).Select(process =>
+            {
+                try { process.Refresh(); return process.MainWindowHandle != IntPtr.Zero ? process.MainWindowTitle : ""; }
+                catch (InvalidOperationException) { return ""; }
+                finally { process.Dispose(); }
+            }))
+            .Where(title => !string.IsNullOrWhiteSpace(title)).Distinct(StringComparer.Ordinal).ToArray();
+
+    private static IReadOnlyList<int> GetProcessIds(string name)
+    {
+        var result = new List<int>();
+        foreach (var process in Process.GetProcessesByName(name))
+        {
+            try { result.Add(process.Id); }
+            catch (InvalidOperationException) { }
+            finally { process.Dispose(); }
+        }
+        return result;
     }
 
     public static bool IsVerifiedPath(string executablePath) => GetAll().Any(program =>
