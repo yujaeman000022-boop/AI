@@ -1,0 +1,25 @@
+{
+  "enabled": false,
+  "isMock": false,
+  "programName": "",
+  "processName": "",
+  "windowTitleContains": "",
+  "windowClassName": "",
+  "selectors": {
+    "sqlMenu": { "automationId": "", "name": "", "className": "", "controlType": "" },
+    "queryMenu": { "automationId": "", "name": "", "className": "", "controlType": "" },
+    "storeNameInput": { "automationId": "", "name": "", "className": "", "controlType": "" },
+    "transactionNoInput": { "automationId": "", "name": "", "className": "", "controlType": "" },
+    "posNoInput": { "automationId": "", "name": "", "className": "", "controlType": "" },
+    "searchButton": { "automationId": "", "name": "", "className": "", "controlType": "" },
+    "sqlInput": { "automationId": "", "name": "", "className": "", "controlType": "" },
+    "sqlRunButton": { "automationId": "", "name": "", "className": "", "controlType": "" },
+    "resultGrid": { "automationId": "", "name": "", "className": "", "controlType": "" },
+    "transactionResultGrid": { "automationId": "", "name": "", "className": "", "controlType": "" }
+  },
+  "resultColumns": {
+    "storeName": -1,
+    "transactionNo": -1,
+    "posNo": -1
+  }
+}

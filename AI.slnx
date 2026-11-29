@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="AI/AI.csproj" />
+  <Project Path="AutoMation.McpServer/AutoMation.McpServer.csproj" />
+  <Project Path="AutoMation.MdiFormMock/AutoMation.MdiFormMock.csproj" />
+  <Project Path="AutoMation.MdiFormSmokeTest/AutoMation.MdiFormSmokeTest.csproj" />
+  <Project Path="AutoMation.PerformanceSmokeTest/AutoMation.PerformanceSmokeTest.csproj" />
+</Solution>
