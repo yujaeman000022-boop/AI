@@ -26,15 +26,18 @@ internal static partial class MdiFormParameterResolver
         var result = new JsonObject();
         var missingFields = new List<string>();
         var reusedFields = new List<string>();
+        var storeValues = StoreNamePattern().Matches(prompt).Select(match => match.Groups["value"].Value).ToArray();
+        var transactionValues = PreferredValues(TransactionLabelFirstPattern(), TransactionNumberFirstPattern(), prompt).ToArray();
+        var posValues = PreferredValues(PosLabelFirstPattern(), PosNumberFirstPattern(), prompt).ToArray();
 
-        ResolveField("storeName", StoreNamePattern().Matches(prompt).Select(match => match.Groups["value"].Value), "storeName", requireExplicitLabel: false);
-        ResolveField("transactionNo", PreferredValues(TransactionLabelFirstPattern(), TransactionNumberFirstPattern(), prompt), "transactionNo", requireExplicitLabel: true);
-        ResolveField("posNo", PreferredValues(PosLabelFirstPattern(), PosNumberFirstPattern(), prompt), "posNo", requireExplicitLabel: true);
+        ResolveField("storeName", storeValues, "storeName", reservedValues: []);
+        ResolveField("transactionNo", transactionValues, "transactionNo", reservedValues: posValues);
+        ResolveField("posNo", posValues, "posNo", reservedValues: transactionValues);
         missing = missingFields.ToArray();
         reused = reusedFields.ToArray();
         return result;
 
-        void ResolveField(string field, IEnumerable<string> explicitValues, string previousField, bool requireExplicitLabel)
+        void ResolveField(string field, IEnumerable<string> explicitValues, string previousField, IEnumerable<string> reservedValues)
         {
             var uniqueValues = explicitValues.Where(value => !string.IsNullOrWhiteSpace(value))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -50,14 +53,16 @@ internal static partial class MdiFormParameterResolver
             }
 
             var proposedValue = proposed[field]?.GetValue<string>();
-            if (!requireExplicitLabel && !string.IsNullOrWhiteSpace(proposedValue) && AppearsInPrompt(proposedValue, prompt))
+            var reserved = reservedValues.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(proposedValue) && AppearsInPrompt(proposedValue, prompt) &&
+                !reserved.Contains(proposedValue))
             {
                 result[field] = proposedValue;
                 return;
             }
 
             var previousValue = previous[previousField]?.GetValue<string>();
-            if (!string.IsNullOrWhiteSpace(previousValue))
+            if (!string.IsNullOrWhiteSpace(previousValue) && !reserved.Contains(previousValue))
             {
                 result[field] = previousValue;
                 reusedFields.Add(FieldLabel(field));

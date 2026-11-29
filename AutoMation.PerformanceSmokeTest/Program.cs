@@ -9,6 +9,11 @@ if (args.Any(argument => argument.Equals("--compare", StringComparison.OrdinalIg
     await CompareModelsAsync();
     return;
 }
+if (args.Length >= 4 && args[0].Equals("--session-sequence", StringComparison.OrdinalIgnoreCase))
+{
+    await RunSessionSequenceAsync(args[1], args.Skip(2).ToArray());
+    return;
+}
 
 var model = args.Length > 0 ? args[0] : "qwen3:4b";
 var prompt = args.Length > 1 ? string.Join(' ', args.Skip(1)) : "크롬 켜줘";
@@ -171,5 +176,32 @@ static async Task CompareModelsAsync()
                 ["parameters"] = parameters
             }
         };
+    }
+}
+
+static async Task RunSessionSequenceAsync(string model, string[] prompts)
+{
+    var settings = new AISettings
+    {
+        Provider = AIProviderFactory.Ollama,
+        BaseUrl = "http://localhost:11434",
+        Model = model,
+        TimeoutSeconds = 120,
+        ContextLength = 4096,
+        ComplexContextLength = 8192,
+        FastNumPredict = 128,
+        ComplexNumPredict = 1024,
+        FastTemperature = 0.1,
+        ComplexTemperature = 0.2,
+        KeepAlive = "30m"
+    };
+
+    var session = new AgentSession();
+    await using var agent = await AgentService.CreateAsync(settings, CancellationToken.None, Console.WriteLine);
+    foreach (var prompt in prompts)
+    {
+        Console.WriteLine($"사용자: {prompt}");
+        var answer = await agent.AskAsync(prompt, session, Console.WriteLine, null, CancellationToken.None);
+        Console.WriteLine("응답: " + answer);
     }
 }
