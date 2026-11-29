@@ -11,7 +11,7 @@ public sealed class TransactionSearchForm : Form
     private readonly DataGridView _grid = new();
     private readonly Label _status = new();
 
-    public TransactionSearchForm()
+    public TransactionSearchForm(string? demoStoreName = null, string? demoTransactionNo = null, string? demoPosNo = null)
     {
         Text = "거래 조회 · Mock Data";
         Name = "TransactionSearchForm";
@@ -51,6 +51,19 @@ public sealed class TransactionSearchForm : Form
         root.Controls.Add(statusPanel, 0, 1);
         root.Controls.Add(_grid, 0, 2);
         Controls.Add(root);
+
+        if (!string.IsNullOrWhiteSpace(demoStoreName) &&
+            !string.IsNullOrWhiteSpace(demoTransactionNo) &&
+            !string.IsNullOrWhiteSpace(demoPosNo))
+        {
+            Shown += (_, _) =>
+            {
+                _storeName.Text = demoStoreName;
+                _transactionNo.Text = demoTransactionNo;
+                _posNo.Text = demoPosNo;
+                RunSearch();
+            };
+        }
     }
 
     public DataTable RunSearch()

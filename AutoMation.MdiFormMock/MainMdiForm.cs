@@ -5,7 +5,7 @@ public sealed class MainMdiForm : Form
 {
     private readonly MenuStrip _menu;
 
-    public MainMdiForm()
+    public MainMdiForm(bool showDemoTransaction = false)
     {
         Text = "AutoMation MDIForm Mock";
         Name = "MockMdiMainWindow";
@@ -36,7 +36,10 @@ public sealed class MainMdiForm : Form
         };
         Controls.Add(note);
         note.BringToFront();
-        OpenChild(new SqlQueryForm());
+        if (showDemoTransaction)
+            Shown += (_, _) => OpenChild(new TransactionSearchForm("목동7점", "120", "1004"));
+        else
+            OpenChild(new SqlQueryForm());
     }
 
     private void OpenChild(Form child)

@@ -111,6 +111,22 @@ finally
         Console.WriteLine("Mock MDIForm을 조회 결과 화면으로 열어 두었습니다.");
         mock.Dispose();
     }
+    else if (keepOpen)
+    {
+        var demoStart = new ProcessStartInfo(mockExecutable) { UseShellExecute = true };
+        demoStart.ArgumentList.Add("--demo-transaction");
+        mock = Process.Start(demoStart);
+        if (mock is null) throw new InvalidOperationException("거래 결과를 표시할 Mock MDIForm을 다시 시작하지 못했습니다.");
+
+        var windowReady = Stopwatch.StartNew();
+        while (!mock.HasExited && mock.MainWindowHandle == IntPtr.Zero && windowReady.Elapsed < TimeSpan.FromSeconds(15))
+            await Task.Delay(100);
+        if (mock.HasExited || mock.MainWindowHandle == IntPtr.Zero)
+            throw new InvalidOperationException("조회 결과 화면을 표시할 Mock MDIForm 창이 준비되지 않았습니다.");
+
+        Console.WriteLine("조회 결과를 표시하는 Mock MDIForm을 실행해 두었습니다.");
+        mock.Dispose();
+    }
     Environment.SetEnvironmentVariable("AUTOMATION_MDIFORM_CONFIG", null);
     if (File.Exists(configurationPath)) File.Delete(configurationPath);
 }
